@@ -1,0 +1,4 @@
+node_modules/
+SPEC.md
+*.log
+.DS_Store
