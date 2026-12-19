@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QK-4 — ask before you build</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 960px; padding: 24px 16px 64px; line-height: 1.5; }
+  h1 { margin-bottom: 4px; } .sub { opacity: .75; margin-top: 0; }
+  textarea { width: 100%; min-height: 180px; padding: 12px; font: inherit; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; align-items: center; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+  .risk-high { color: #dc2626; font-weight: 700; } .risk-medium { color: #d97706; font-weight: 700; } .risk-low { opacity: .7; font-weight: 700; }
+  .why { opacity: .8; } .rec { margin: 6px 0; }
+  input[type="text"] { width: 100%; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; margin-top: 8px; }
+  .dims { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .dim { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .covered { border-left: 4px solid #16a34a; } .weak { border-left: 4px solid #d97706; } .missing { border-left: 4px solid #dc2626; }
+  pre { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 10px; padding: 16px; overflow-x: auto; }
+  .score { font-size: 1.15rem; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>QK-4</h1>
+<p class="sub">Ask before you build. Paste a brief; get the questions it leaves
+unanswered, each with a recommended default. Answer, then export a spec.
+Everything runs on this machine — nothing is uploaded.</p>
+
+<textarea id="brief" placeholder="Paste the brief, plan or task description here…"></textarea>
+<div class="row">
+  <button class="primary" id="analyze">Analyse brief</button>
+  <button id="example">Load a vague example</button>
+  <select id="template" aria-label="Brief template"><option value="">Insert a template…</option></select>
+  <span id="status" role="status"></span>
+</div>
+
+<section id="result" hidden>
+  <p class="score" id="score"></p>
+  <div class="dims" id="dims"></div>
+  <p id="vague"></p>
+  <h2>Questions, in order</h2>
+  <p class="sub">Tick “use recommended” or write your own answer. Leave a
+  question blank and it stays open in the spec — visibly, not silently.</p>
+  <div id="questions"></div>
+  <div class="row">
+    <button class="primary" id="spec">Build spec</button>
+    <button id="download" hidden>Download SPEC.md</button>
+    <span id="spec-status" role="status"></span>
+  </div>
+  <pre id="spec-out" hidden></pre>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let questions = [];
+let specText = '';
+
+const EXAMPLE = '# Booking page\n\nBuild a simple, modern booking page for the shop. ' +
+  'Customers can book a slot quickly and pay online. It should be fast, clean ' +
+  'and easy to use, with a nice dashboard for us. Send a confirmation email. We need it soon.';
+
+$('example').onclick = () => { $('brief').value = EXAMPLE; };
+
+fetch('/api/templates').then((r) => r.json()).then(({ templates }) => {
+  for (const t of templates) {
+    const opt = document.createElement('option');
+    opt.value = t.body; opt.textContent = t.name;
+    $('template').appendChild(opt);
+  }
+}).catch(() => {});
+$('template').onchange = (e) => { if (e.target.value) $('brief').value = e.target.value; };
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+$('analyze').onclick = async () => {
+  $('status').textContent = 'Analysing…';
+  try {
+    const res = await fetch('/api/analyze', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ brief: $('brief').value }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'analysis failed');
+    const a = data.analysis;
+    questions = a.questions;
+    $('score').textContent = 'Coverage ' + a.coverage + '/100 · Readiness ' +
+      a.readiness.score + '/100 (' + a.readiness.verdict + ') · ' +
+      a.readiness.blockers.length + ' high-risk blocker(s)';
+    $('dims').innerHTML = a.dimensions.map((d) =>
+      '<div class="dim ' + d.status + '"><strong>' + esc(d.label) + '</strong><br>' +
+      esc(d.status) + '</div>').join('');
+    $('vague').textContent = a.vague.length
+      ? 'Vague words: ' + a.vague.map((v) => v.term + ' ×' + v.count).join(', ')
+      : 'No vague words found.';
+    $('questions').innerHTML = questions.length ? questions.map((q, i) =>
+      '<div class="card"><div><span class="risk-' + q.risk + '">' + q.risk +
+      '</span> · ' + (i + 1) + '. ' + esc(q.question) + '</div>' +
+      '<div class="why">' + esc(q.why) + '</div>' +
+      '<div class="rec"><strong>Recommended:</strong> ' + esc(q.recommended) + '</div>' +
+      '<label><input type="checkbox" data-default="' + q.id + '"> Use recommended</label>' +
+      '<input type="text" data-answer="' + q.id + '" placeholder="…or write your own answer">' +
+      '</div>').join('')
+      : '<p>No questions: the brief covers every dimension QK-4 checks.</p>';
+    $('result').hidden = false;
+    $('status').textContent = '';
+  } catch (err) {
+    $('status').textContent = err.message;
+  }
+};
+
+$('spec').onclick = async () => {
+  const answers = {};
+  for (const q of questions) {
+    const typed = document.querySelector('[data-answer="' + q.id + '"]').value.trim();
+    const useDefault = document.querySelector('[data-default="' + q.id + '"]').checked;
+    if (typed) answers[q.id] = typed;
+    else if (useDefault) answers[q.id] = 'default';
+  }
+  try {
+    const res = await fetch('/api/spec', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ brief: $('brief').value, answers }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'spec failed');
+    specText = data.markdown;
+    $('spec-out').textContent = specText;
+    $('spec-out').hidden = false;
+    $('download').hidden = false;
+    $('spec-status').textContent = 'Readiness ' + data.readiness.score + '/100 (' +
+      data.readiness.verdict + ') · open questions: ' + data.open.length;
+  } catch (err) {
+    $('spec-status').textContent = err.message;
+  }
+};
+
+$('download').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([specText], { type: 'text/markdown' }));
+  a.download = 'SPEC.md';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+</script>
+</body>
+</html>
